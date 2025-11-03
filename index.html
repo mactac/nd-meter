@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Camera Butter ND Meter (Beta)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 16px;
+      background: #050608;
+      color: #f4f4f4;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 600px;
+      margin-inline: auto;
+    }
+
+    h1 {
+      font-size: 1.4rem;
+      margin: 0 0 4px;
+    }
+
+    .subtitle {
+      font-size: 0.9rem;
+      color: #9ba3af;
+      margin-bottom: 8px;
+    }
+
+    .card {
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: #111827;
+      border: 1px solid #1f2937;
+    }
+
+    label {
+      font-size: 0.85rem;
+      margin-bottom: 4px;
+      display: block;
+      color: #e5e7eb;
+    }
+
+    select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #374151;
+      background: #020617;
+      color: #f9fafb;
+      font-size: 0.9rem;
+    }
+
+    button {
+      width: 100%;
+      padding: 12px;
+      margin-top: 8px;
+      border-radius: 999px;
+      border: none;
+      font-size: 1rem;
+      font-weight: 600;
+      background: #fbbf24;
+      color: #111827;
+      cursor: pointer;
+      transition: transform 0.1s ease, box-shadow 0.1s ease, background 0.1s ease;
+      box-shadow: 0 8px 18px rgba(251, 191, 36, 0.25);
+    }
+
+    button:active {
+      transform: translateY(1px);
+      box-shadow: 0 4px 10px rgba(251, 191, 36, 0.2);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+      box-shadow: none;
+    }
+
+    .video-wrapper {
+      position: relative;
+      width: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #020617;
+      border: 1px solid #1f2937;
+      max-height: 320px;
+    }
+
+    video {
+      width: 100%;
+      height: auto;
+      display: block;
+      transform: scaleX(-1); /* feels more natural to users */
+    }
+
+    .progress-bar-bg {
+      margin-top: 8px;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #020617;
+      overflow: hidden;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: #fbbf24;
+      transition: width 0.1s linear;
+    }
+
+    .result-main {
+      font-size: 1.4rem;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .result-sub {
+      font-size: 0.9rem;
+      color: #9ba3af;
+    }
+
+    .status {
+      font-size: 0.85rem;
+      color: #9ba3af;
+      min-height: 1.2em;
+    }
+
+    .error {
+      color: #f97373;
+    }
+
+    small {
+      font-size: 0.75rem;
+      color: #6b7280;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Camera Butter ND Meter</h1>
+    <div class="subtitle">
+      Point your phone where you’ll shoot, tap measure, and we’ll recommend an ND.
+    </div>
+  </header>
+
+  <section class="card">
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <div style="flex:1 1 120px; min-width: 120px;">
+        <label for="fpsSelect">Frame rate</label>
+        <select id="fpsSelect">
+          <option value="24">24 fps</option>
+          <option value="30" selected>30 fps</option>
+          <option value="60">60 fps</option>
+          <option value="120">120 fps</option>
+        </select>
+      </div>
+
+      <div style="flex:1 1 140px; min-width: 140px;">
+        <label for="activitySelect">Activity</label>
+        <select id="activitySelect">
+          <option value="general" selected>General / Vlog</option>
+          <option value="fpv">FPV / Drone</option>
+          <option value="mtb">MTB / Moto</option>
+          <option value="surf">Surf / Snow / Water</option>
+        </select>
+      </div>
+    </div>
+    <small>We assume a 180° shutter rule (1 / (2 × fps)) and ISO 100–400.</small>
+  </section>
+
+  <section class="card">
+    <div class="video-wrapper">
+      <video id="preview" playsinline muted></video>
+    </div>
+    <div class="progress-bar-bg">
+      <div id="progressFill" class="progress-bar-fill"></div>
+    </div>
+    <p class="status" id="statusText">
+      Tap “Measure Light (3s)”, then slowly move your phone around your scene (sky, ground, shadows).
+    </p>
+    <button id="measureBtn">Measure Light (3s)</button>
+  </section>
+
+  <section class="card">
+    <div class="result-main" id="resultMain">
+      No reading yet
+    </div>
+    <div class="result-sub" id="resultSub">
+      Choose your fps and activity, then run a measurement.
+    </div>
+  </section>
+
+  <!-- Hidden canvas used for brightness sampling -->
+  <canvas id="sampleCanvas" style="display:none;"></canvas>
+
+  <script>
+    const videoEl = document.getElementById("preview");
+    const canvasEl = document.getElementById("sampleCanvas");
+    const measureBtn = document.getElementById("measureBtn");
+    const statusText = document.getElementById("statusText");
+    const progressFill = document.getElementById("progressFill");
+    const resultMain = document.getElementById("resultMain");
+    const resultSub = document.getElementById("resultSub");
+    const fpsSelect = document.getElementById("fpsSelect");
+    const activitySelect = document.getElementById("activitySelect");
+
+    let mediaStream = null;
+    let measuring = false;
+
+    async function ensureCamera() {
+      if (mediaStream) return;
+
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: "environment" }
+          },
+          audio: false
+        });
+        videoEl.srcObject = mediaStream;
+        await videoEl.play();
+
+        statusText.textContent = "Camera ready. Point at your scene and tap measure.";
+      } catch (err) {
+        console.error(err);
+        statusText.innerHTML = "<span class='error'>Unable to access camera. Make sure you're on HTTPS and allow camera access.</span>";
+        throw err;
+      }
+    }
+
+    async function startMeasurement() {
+      if (measuring) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        statusText.innerHTML = "<span class='error'>Camera access not supported in this browser.</span>";
+        return;
+      }
+
+      try {
+        await ensureCamera();
+      } catch {
+        return;
+      }
+
+      measuring = true;
+      measureBtn.disabled = true;
+      statusText.textContent = "Measuring… slowly move the phone around your scene.";
+      progressFill.style.width = "0%";
+
+      const fps = parseInt(fpsSelect.value, 10);
+      const activity = activitySelect.value;
+
+      // Setup canvas at lower resolution for speed
+      const sampleWidth = 160;
+      const sampleHeight = 120;
+
+      canvasEl.width = sampleWidth;
+      canvasEl.height = sampleHeight;
+
+      const ctx = canvasEl.getContext("2d");
+
+      const measureDurationMs = 3000;
+      const sampleIntervalMs = 150;
+      const startTime = performance.now();
+
+      let frameCount = 0;
+      let totalBrightness = 0;
+
+      function sample() {
+        if (!measuring) return;
+
+        const now = performance.now();
+        const elapsed = now - startTime;
+        const progress = Math.min(1, elapsed / measureDurationMs);
+        progressFill.style.width = (progress * 100).toFixed(1) + "%";
+
+        if (elapsed >= measureDurationMs) {
+          // Finish
+          measuring = false;
+          measureBtn.disabled = false;
+          finalizeMeasurement(frameCount, totalBrightness, fps, activity);
+          return;
+        }
+
+        // Draw current frame to canvas
+        try {
+          ctx.drawImage(videoEl, 0, 0, sampleWidth, sampleHeight);
+          const frame = ctx.getImageData(0, 0, sampleWidth, sampleHeight);
+          const data = frame.data;
+
+          let sum = 0;
+          const pixelCount = data.length / 4;
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            // Standard luma approximation
+            const brightness = 0.299 * r + 0.587 * g + 0.114 * b;
+            sum += brightness;
+          }
+          const avgFrameBrightness = sum / pixelCount;
+          totalBrightness += avgFrameBrightness;
+          frameCount++;
+        } catch (e) {
+          console.error("Sampling error:", e);
+        }
+
+        setTimeout(sample, sampleIntervalMs);
+      }
+
+      sample();
+    }
+
+    function finalizeMeasurement(frameCount, totalBrightness, fps, activity) {
+      if (frameCount === 0) {
+        statusText.innerHTML = "<span class='error'>No frames captured. Try again.</span>";
+        progressFill.style.width = "0%";
+        return;
+      }
+
+      const avgBrightness = totalBrightness / frameCount; // approx 0–255
+      const ndLabel = recommendND(avgBrightness, fps, activity);
+
+      resultMain.textContent = ndLabel;
+      resultSub.textContent =
+        `Avg brightness: ${avgBrightness.toFixed(1)} · ` +
+        `FPS: ${fps} · Activity: ${prettyActivity(activity)}`;
+
+      statusText.textContent = "Done. Adjust your ND if it feels slightly off, then re-measure if needed.";
+      progressFill.style.width = "100%";
+      setTimeout(() => {
+        progressFill.style.width = "0%";
+      }, 800);
+    }
+
+    function prettyActivity(activity) {
+      switch (activity) {
+        case "fpv":
+          return "FPV / Drone";
+        case "mtb":
+          return "MTB / Moto";
+        case "surf":
+          return "Surf / Snow / Water";
+        default:
+          return "General / Vlog";
+      }
+    }
+
+    // Simple brightness → ND mapping (tunable in the field)
+    function recommendND(avgBrightness, fps, activity) {
+      // Normalize to 0–1-ish
+      const norm = avgBrightness / 255;
+
+      let baseND;
+      if (norm < 0.30) baseND = 0;          // Dim / heavy overcast
+      else if (norm < 0.50) baseND = 4;     // Cloudy / open shade
+      else if (norm < 0.70) baseND = 8;     // Bright cloudy / mild sun
+      else if (norm < 0.85) baseND = 16;    // Full sun
+      else baseND = 32;                     // Harsh sun / snow / water
+
+      // Adjust for higher FPS needing more ND
+      if (fps >= 60 && baseND < 8) baseND = 8;
+      if (fps >= 120 && baseND < 16) baseND = 16;
+
+      // Activity bias – more motion blur for FPV / MTB / Surf
+      if (activity === "fpv" || activity === "mtb" || activity === "surf") {
+        if (baseND === 4) baseND = 8;
+        else if (baseND === 8) baseND = 16;
+        else if (baseND === 16) baseND = 32;
+      }
+
+      if (baseND === 0) return "No ND or ND4";
+      return `ND${baseND}`;
+    }
+
+    measureBtn.addEventListener("click", startMeasurement);
+
+    // Try to warm up camera early
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      ensureCamera().catch(() => {});
+    } else {
+      statusText.innerHTML = "<span class='error'>Camera access is not supported in this browser.</span>";
+    }
+  </script>
+</body>
+</html>
